@@ -1,55 +1,25 @@
 import { NextResponse } from "next/server";
-import { auth } from "@/lib/auth";
-import { createRequest, listRequests } from "@/lib/requests";
-import { validateNewRequest } from "@/lib/validation";
+import { listFeed } from "@/lib/feed";
+import { HELP_FORM_URL } from "@/lib/repo";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * GET：求助墙列表 = 主仓库 `[求助]` Issue + 站内历史登记（只读）。
+ * 写入已停用：发起求助请到主仓库的求助表单。
+ */
 export async function GET() {
-  const requests = await listRequests();
-  return NextResponse.json({ requests });
+  const feed = await listFeed();
+  return NextResponse.json(feed);
 }
 
-export async function POST(req: Request) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session) {
-    return NextResponse.json({ error: "UNAUTHORIZED", message: "请先登录 GitHub。" }, { status: 401 });
-  }
-  let body: { repo?: string; issue?: string; summary?: string };
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ error: "BAD_REQUEST" }, { status: 400 });
-  }
-  const result = validateNewRequest({
-    repo: body.repo ?? "",
-    issue: body.issue ?? "", // 选填：空字符串 / undefined 都行
-    summary: body.summary ?? "",
-  });
-  if (!result.ok || !result.normalized) {
-    return NextResponse.json({ error: "VALIDATION", errors: result.errors }, { status: 400 });
-  }
-
-  const u = session.user as { id: string; name?: string | null; email?: string | null; image?: string | null; githubLogin?: string | null };
-  const authorLogin = (u.githubLogin || (u.name ?? "") || (u.email ?? "").split("@")[0] || "user").toLowerCase();
-
-  try {
-    const request = await createRequest({
-      ...result.normalized,
-      authorId: u.id,
-      authorLogin,
-      authorImage: u.image ?? null,
-    });
-    return NextResponse.json({ request }, { status: 201 });
-  } catch (e: unknown) {
-    const code = (e as { code?: string })?.code;
-    if (code === "23505") {
-      return NextResponse.json(
-        { error: "DUPLICATE", message: "这个 Issue 已经登记过了。" },
-        { status: 409 },
-      );
-    }
-    console.error("[POST /api/requests]", e);
-    return NextResponse.json({ error: "INTERNAL" }, { status: 500 });
-  }
+export async function POST() {
+  return NextResponse.json(
+    {
+      error: "READ_ONLY",
+      message: `站内登记已停用：求助、认领、评论和进度更新统一在主仓库的 Issue 里完成。请到 ${HELP_FORM_URL} 发起求助。`,
+      helpFormUrl: HELP_FORM_URL,
+    },
+    { status: 405 },
+  );
 }

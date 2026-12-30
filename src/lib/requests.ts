@@ -1,5 +1,11 @@
 import { getPool } from "./db";
-import { STATUS_TRANSITIONS, type HelpRequest, type RequestComment, type RequestStatus } from "./types";
+import type { HelpRequest, RequestComment, RequestStatus } from "./types";
+
+/**
+ * 站内登记（历史数据，只读）。
+ * 求助墙现在以主仓库的 `[求助]` Issue 为准；这里保留读取网站数据库里已有的登记，
+ * 让两种来源的信息在同一个页面上展示。站内写入入口暂时停用（见 README）。
+ */
 
 interface RequestRow {
   id: string;
@@ -25,16 +31,22 @@ interface CommentRow {
 
 function toRequest(r: RequestRow, comments: RequestComment[]): HelpRequest {
   return {
-    id: Number(r.id),
+    id: `site-${r.id}`,
+    source: "site",
     repo: r.repo,
+    title: null,
+    projectUrl: null,
     issueUrl: r.issue_url,
     issueNumber: r.issue_number,
     summary: r.summary,
+    repro: "",
+    goal: "",
     status: r.status,
     authorId: r.author_id,
     author: r.author_login,
     authorImage: r.author_image,
     createdAt: new Date(r.created_at).toISOString(),
+    commentCount: comments.length,
     comments,
   };
 }
@@ -49,8 +61,8 @@ function toComment(c: CommentRow): RequestComment {
   };
 }
 
-/** 全部求助（带评论），新的在前 */
-export async function listRequests(): Promise<HelpRequest[]> {
+/** 全部站内登记（带评论），新的在前 */
+export async function listSiteRequests(): Promise<HelpRequest[]> {
   const pool = getPool();
   const [rs, cs] = await Promise.all([
     pool.query<RequestRow>("select * from requests order by created_at desc, id desc"),
@@ -65,7 +77,7 @@ export async function listRequests(): Promise<HelpRequest[]> {
   return rs.rows.map((r) => toRequest(r, byRequest.get(r.id) ?? []));
 }
 
-export async function getRequest(id: number): Promise<HelpRequest | null> {
+export async function getSiteRequest(id: number): Promise<HelpRequest | null> {
   const pool = getPool();
   const r = await pool.query<RequestRow>("select * from requests where id = $1", [id]);
   if (r.rowCount === 0) return null;
@@ -86,7 +98,7 @@ export interface CreateRequestInput {
   authorImage: string | null;
 }
 
-export async function createRequest(input: CreateRequestInput): Promise<HelpRequest> {
+export async function createSiteRequest(input: CreateRequestInput): Promise<HelpRequest> {
   const pool = getPool();
   const r = await pool.query<RequestRow>(
     `insert into requests (repo, issue_url, issue_number, summary, author_id, author_login, author_image)
@@ -97,7 +109,7 @@ export async function createRequest(input: CreateRequestInput): Promise<HelpRequ
   return toRequest(r.rows[0], []);
 }
 
-export async function addComment(input: {
+export async function addSiteComment(input: {
   requestId: number;
   authorId: string;
   authorLogin: string;
@@ -112,29 +124,4 @@ export async function addComment(input: {
     [input.requestId, input.authorId, input.authorLogin, input.authorImage, input.text],
   );
   return toComment(r.rows[0]);
-}
-
-/**
- * 改状态。只有作者能改，且只能走 STATUS_TRANSITIONS 里允许的流转。
- * 返回更新后的请求；不合法返回 { error }。
- */
-export async function setRequestStatus(
-  id: number,
-  newStatus: RequestStatus,
-  actorId: string,
-): Promise<{ request: HelpRequest } | { error: "not_found" | "forbidden" | "invalid_transition" }> {
-  const pool = getPool();
-  const cur = await pool.query<RequestRow>("select * from requests where id = $1", [id]);
-  if (cur.rowCount === 0) return { error: "not_found" };
-  const row = cur.rows[0];
-  if (row.author_id !== actorId) return { error: "forbidden" };
-  if (!STATUS_TRANSITIONS[row.status].includes(newStatus)) return { error: "invalid_transition" };
-  const upd = await pool.query<RequestRow>(
-    "update requests set status = $2, updated_at = now() where id = $1 returning *",
-    [id, newStatus],
-  );
-  const req = await getRequest(id);
-  if (!req) return { error: "not_found" };
-  void upd;
-  return { request: req };
 }
